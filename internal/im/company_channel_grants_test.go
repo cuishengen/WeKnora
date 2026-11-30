@@ -78,8 +78,9 @@ func TestChannelGrantRestrictsCreatorLibrariesAndAgentTools(t *testing.T) {
 	require.False(t, scoped.Config.WebSearchEnabled)
 	require.False(t, scoped.Config.WebFetchEnabled)
 	require.Equal(t, "none", scoped.Config.MCPSelectionMode)
-	require.Contains(t, scoped.Config.SystemPrompt, "本渠道未开放原件预览、下载或附件发送")
-	require.NotContains(t, scoped.Config.SystemPrompt, "original_download 完整链接")
+	require.Contains(t, scoped.Config.SystemPrompt, "不提供整份文件的预览、下载地址或附件")
+	require.Contains(t, scoped.Config.SystemPrompt, "原厂资料可提供检索确认的 original_download 完整参考链接")
+	require.Contains(t, scoped.Config.SystemPrompt, "只有本轮用户明确索取原件附件")
 	require.True(t, agent.Config.WebSearchEnabled, "do not mutate the stored agent")
 	agent.Config.KBSelectionMode, agent.Config.KnowledgeBases = "selected", []string{"vendor"}
 	require.Equal(t, "none", companyIMAgent(ctx, agent).Config.KBSelectionMode)
@@ -155,7 +156,7 @@ func TestChannelGrantRechecksRevocationAndIsolatesChangedScopeHistory(t *testing
 	require.Error(t, err, "removing the entry/file denies subsequent messages too")
 }
 
-func TestChannelGrantDoesNotEnableOriginalDelivery(t *testing.T) {
+func TestChannelGrantDoesNotEnableOriginalDeliveryOutsideDeploymentScope(t *testing.T) {
 	svc, channel, msg, _, _ := channelGrantFixture(t)
 	ctx, err := svc.authorizeIMIdentity(context.Background(), channel, msg)
 	require.NoError(t, err)
@@ -165,7 +166,7 @@ func TestChannelGrantDoesNotEnableOriginalDelivery(t *testing.T) {
 	msg.Content = "把盘点表原件发给我"
 	agent := &types.CustomAgent{Config: types.CustomAgentConfig{KBSelectionMode: "selected", KnowledgeBases: []string{channelGrantTestKB}}}
 	svc.sendOriginalFiles(ctx, msg, adapter, agent, nil, "/platform/source-download/"+originalTestID)
-	require.Zero(t, files.lookups, "query-only channel grants cannot use the deployment's original-file entitlement")
+	require.Error(t, svc.employeeChecker.AuthorizeKnowledgeBases([]string{channelGrantTestKB}), "query grants do not expand the deployment's original-file allowlist")
 	require.Zero(t, files.opens)
 	require.Empty(t, adapter.files)
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/companyidentity"
@@ -116,6 +117,31 @@ func (s *Service) authorizeIMIdentity(ctx context.Context, channel *IMChannel, m
 	ctx = context.WithValue(ctx, types.LanguageContextKey, locale)
 	ctx = types.WithMCPOAuthNonInteractive(ctx)
 	ctx = context.WithValue(ctx, companyDownloadBaseKey{}, s.companyDownloadBase)
+	if _, ok := ctx.Value(companyOriginalLinkCheckKey{}).(func(context.Context, string) bool); !ok {
+		// Cache only a document's allowed KB metadata for this request. Member
+		// checks still run at every existing outbound boundary, including streams.
+		var originalMu sync.Mutex
+		originalKBs := map[string]string{}
+		ctx = context.WithValue(ctx, companyOriginalLinkCheckKey{}, func(readCtx context.Context, id string) bool {
+			if s.employeeChecker == nil || s.knowledgeService == nil || !s.employeeChecker.OriginalDownloadsAllowed() {
+				return false
+			}
+			originalMu.Lock()
+			defer originalMu.Unlock()
+			kb, found := originalKBs[id]
+			if !found {
+				knowledge, err := s.knowledgeService.GetKnowledgeByID(readCtx, id)
+				if err != nil || knowledge == nil || knowledge.ID != id || knowledge.TenantID != channel.TenantID ||
+					s.employeeChecker.AuthorizeKnowledgeBases([]string{knowledge.KnowledgeBaseID}) != nil {
+					return false
+				}
+				kb = knowledge.KnowledgeBaseID
+				originalKBs[id] = kb
+			}
+			return s.employeeChecker.AuthorizeKnowledgeBases([]string{kb}) == nil &&
+				types.AuthorizeTenantAPIKeyKnowledgeBases(readCtx, kb) == nil
+		})
+	}
 	return context.WithValue(ctx, companyIMContextKey{}, companyIMSubject{channel: channel, member: member, scopeKey: scopeKey}), nil
 }
 
@@ -185,7 +211,9 @@ func companyIMAgent(ctx context.Context, agent *types.CustomAgent) *types.Custom
 		copyAgent.Config.SystemPrompt = strings.TrimSpace(copyAgent.Config.SystemPrompt + "\n\n" +
 			"本渠道仅允许查询明确授权的知识库正文。库存回答须区分账面、实盘、不良和可用数量，说明盘点日期，不当作实时库存。" +
 			"引用使用原表文件名、工作表名和物理行号；空白不等于零，不以相近型号代答。" +
-			"本渠道未开放原件预览、下载或附件发送；不要提供原件地址或声称已经发送文件，需要原件时说明尚未授权。")
+			"仓管、库存和报价资料仅回答问题涉及的行和数据，不提供整份文件的预览、下载地址或附件。" +
+			"原厂资料可提供检索确认的 original_download 完整参考链接；只有本轮用户明确索取原件附件时才按请求提供原件，只要链接或不要附件时只给链接。" +
+			"提及文件名或datasheet不等于索取附件；请说提供原件或入口，不要声称已发送，原件范围与实际发送结果由系统校验。")
 		return &copyAgent
 	}
 	copyAgent.Config.SystemPrompt = strings.TrimSpace(copyAgent.Config.SystemPrompt + "\n\n" +

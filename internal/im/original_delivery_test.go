@@ -6,6 +6,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/companyidentity"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
@@ -16,14 +17,18 @@ const originalTestID = "12345678-1234-1234-1234-123456789abc"
 type originalTestService struct {
 	interfaces.KnowledgeService
 	row     *types.Knowledge
+	rows    map[string]*types.Knowledge
 	data    []byte
 	lookups int
 	opens   int
 	onClose func()
 }
 
-func (s *originalTestService) GetKnowledgeByID(context.Context, string) (*types.Knowledge, error) {
+func (s *originalTestService) GetKnowledgeByID(_ context.Context, id string) (*types.Knowledge, error) {
 	s.lookups++
+	if s.rows != nil {
+		return s.rows[id], nil
+	}
 	return s.row, nil
 }
 func (s *originalTestService) GetKnowledgeFile(context.Context, string) (io.ReadCloser, string, error) {
@@ -97,7 +102,11 @@ func TestOriginalDeliveryRechecksEmployeeAndScopesBeforeReadingAndSending(t *tes
 					require.Zero(t, files.opens)
 				}
 			}
-			require.Equal(t, "[original](https://identity.example/company/knowledge/"+originalTestID+"/download)", rewriteCompanyOriginalLinks(ctx, answer))
+			if scenario == "other-kb" || scenario == "other-tenant" || scenario == "disabled-download" {
+				require.Equal(t, "original", rewriteCompanyOriginalLinks(ctx, answer))
+			} else {
+				require.Equal(t, "[original](https://identity.example/company/knowledge/"+originalTestID+"/download)", rewriteCompanyOriginalLinks(ctx, answer))
+			}
 		})
 	}
 }
@@ -184,4 +193,89 @@ func TestOriginalLinksDeduplicateEntitiesAndRejectArbitraryPaths(t *testing.T) {
 	require.Equal(t, []string{originalTestID}, originalKnowledgeIDs(answer))
 	require.Empty(t, companyDownloadBase("http://identity.example/company/knowledge"))
 	require.Empty(t, companyDownloadBase("https://user:secret@identity.example/company/knowledge"))
+}
+
+type scopedOriginalChecker struct {
+	*testEmployeeChecker
+	originalKB string
+}
+
+func (c *scopedOriginalChecker) AllowedKnowledgeBaseIDs() []string { return []string{c.originalKB} }
+func (c *scopedOriginalChecker) AuthorizeKnowledgeBases(ids []string) error {
+	if len(ids) != 1 || ids[0] != c.originalKB {
+		return companyidentity.ErrDenied
+	}
+	return nil
+}
+
+func TestScopedChannelOriginalsFollowDeploymentAllowlistInsteadOfQueryScope(t *testing.T) {
+	const vendorKB = "44444444-4444-4444-8444-444444444444"
+	for _, scenario := range []string{"vendor", "warehouse", "not-selected", "downloads-disabled", "revoked-after-read", "reference-only"} {
+		t.Run(scenario, func(t *testing.T) {
+			svc, channel, msg, grant, path := channelGrantFixture(t)
+			grant.KnowledgeBaseIDs = []string{vendorKB, channelGrantTestKB}
+			writeChannelGrant(t, path, []companyChannelGrant{grant})
+			checker := &scopedOriginalChecker{testEmployeeChecker: employeeFixture(), originalKB: vendorKB}
+			svc.employeeChecker = checker
+			files := &originalTestService{row: &types.Knowledge{ID: originalTestID, TenantID: channel.TenantID,
+				KnowledgeBaseID: vendorKB, FileSize: 8}, data: []byte("%PDF-1.4")}
+			svc.knowledgeService = files
+			msg.Content = "请发我datasheet原件"
+			agent := &types.CustomAgent{Config: types.CustomAgentConfig{KBSelectionMode: "selected", KnowledgeBases: []string{vendorKB, channelGrantTestKB}}}
+			ctx, err := svc.authorizeIMIdentity(context.Background(), channel, msg)
+			require.NoError(t, err)
+			switch scenario {
+			case "warehouse":
+				files.row.KnowledgeBaseID = channelGrantTestKB
+			case "not-selected":
+				agent.Config.KnowledgeBases = []string{channelGrantTestKB}
+			case "downloads-disabled":
+				checker.downloads = false
+			case "revoked-after-read":
+				files.onClose = func() { checker.allowed = false }
+			case "reference-only":
+				msg.Content = "比较芯片RAM，提供参考资料链接"
+			}
+			adapter := &originalTestAdapter{limit: 20}
+			svc.sendOriginalFiles(ctx, msg, adapter, agent, nil, "[datasheet](/platform/source-download/"+originalTestID+")")
+			if scenario == "vendor" {
+				require.Equal(t, [][]byte{files.data}, adapter.files)
+			} else {
+				require.Empty(t, adapter.files)
+				if scenario != "revoked-after-read" {
+					require.Zero(t, files.opens)
+				}
+			}
+		})
+	}
+}
+
+func TestCompanyOriginalLinkFilteringChecksMetadataAndKeepsOnlyWarehouseLabels(t *testing.T) {
+	const warehouseID = "98765432-4321-4321-4321-cba987654321"
+	checker := employeeFixture()
+	files := &originalTestService{rows: map[string]*types.Knowledge{
+		originalTestID: {ID: originalTestID, TenantID: 7, KnowledgeBaseID: "vendor"},
+		warehouseID:    {ID: warehouseID, TenantID: 7, KnowledgeBaseID: "warehouse"},
+	}}
+	svc := &Service{employeeChecker: checker, knowledgeService: files, companyDownloadBase: "https://identity.example/company/knowledge"}
+	msg := &IncomingMessage{Platform: PlatformWeCom, UserID: "member"}
+	ctx, err := svc.authorizeIMIdentity(context.Background(), &IMChannel{ID: "channel", TenantID: 7, Platform: "wecom"}, msg)
+	require.NoError(t, err)
+	raw := "相关库存行：[仓管](/platform/source-download/" + warehouseID + ")，原厂：[datasheet](/platform/source-download/" + originalTestID + ")；" +
+		"[旧仓管链接](https://identity.example/company/knowledge/" + warehouseID + "/download?mode=download)；" +
+		"https://identity.example/company/knowledge/" + warehouseID + "/download"
+	out := cleanIMContent(ctx, raw, nil)
+	require.Contains(t, out, "相关库存行：仓管，原厂：[datasheet](https://identity.example/company/knowledge/"+originalTestID+"/download)")
+	require.Contains(t, out, "旧仓管链接")
+	require.NotContains(t, out, warehouseID)
+	require.NotContains(t, out, "/platform/source-download/")
+	lookups := files.lookups
+	require.Equal(t, "[datasheet](https://identity.example/company/knowledge/"+originalTestID+"/download)",
+		rewriteCompanyOriginalLinks(ctx, "[datasheet](/platform/source-download/"+originalTestID+")"))
+	require.Equal(t, lookups, files.lookups, "allowed KB metadata may be reused between outbound frames")
+	checker.downloads = false
+	require.Equal(t, "datasheet", rewriteCompanyOriginalLinks(ctx, "[datasheet](/platform/source-download/"+originalTestID+")"))
+	checker.allowed = false
+	_, err = svc.authorizeIMAnswer(ctx, msg)
+	require.Error(t, err, "metadata caching cannot replace the existing live employee check")
 }

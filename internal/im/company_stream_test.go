@@ -380,6 +380,7 @@ func TestCompanyStreamHoldsPartialLinksAndInlineThinkingTags(t *testing.T) {
 			emitCompanyAnswer(ctx, bus, "", true)
 			return nil
 		})
+		svc.knowledgeService = &originalTestService{row: &types.Knowledge{ID: originalTestID, TenantID: 7, KnowledgeBaseID: "vendor"}}
 		require.NoError(t, runCompanyStream(svc, adapter, ctx, msg, streamExitAgent()))
 		for _, frame := range adapter.frames {
 			require.NotContains(t, frame, "SECRET_INLINE")
@@ -413,6 +414,30 @@ func TestCompanyStreamOriginalFilesOnlyAfterSuccessfulExplicitRequest(t *testing
 			}
 		})
 	}
+}
+
+func TestCompanyStreamOmitsWarehouseOriginalLinksFromEveryFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		raw := "相关库存行：[仓管](/platform/source-download/" + originalTestID + ")"
+		svc, adapter, _, ctx, msg := newCompanyStreamHarness(t, func(ctx context.Context, bus *event.EventBus) error {
+			emitCompanyAnswer(ctx, bus, raw, false)
+			time.Sleep(2 * time.Second)
+			emitCompanyAnswer(ctx, bus, "；[原表](https://identity.example/company/knowledge/"+originalTestID+"/download)", false)
+			time.Sleep(2 * time.Second)
+			emitCompanyAnswer(ctx, bus, "", true)
+			return nil
+		})
+		svc.knowledgeService = &originalTestService{row: &types.Knowledge{ID: originalTestID, TenantID: 7, KnowledgeBaseID: "warehouse"}}
+		require.NoError(t, runCompanyStream(svc, adapter, ctx, msg, streamExitAgent()))
+		for _, frame := range adapter.frames {
+			require.NotContains(t, frame, originalTestID)
+			require.NotContains(t, frame, "/platform/source-download/")
+			require.NotContains(t, frame, "/company/knowledge/")
+		}
+		require.Contains(t, adapter.finalContent, "相关库存行：仓管")
+		require.Contains(t, adapter.finalContent, "原表")
+		require.Zero(t, adapter.files)
+	})
 }
 
 type companyStreamCreateFailure struct {

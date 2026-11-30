@@ -14,6 +14,12 @@ import (
 
 var originalDownloadRE = regexp.MustCompile(`(?:https?://[^/\s)"']+)?/platform/source-download/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
 
+const companyOriginalIDPattern = `([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`
+const companyOriginalReferencePattern = `(?:https?://[^/\s)"']+)?/(?:platform/source-download/` + companyOriginalIDPattern + `|company/knowledge/` + companyOriginalIDPattern + `/download)(?:\?mode=(?:raw|download))?`
+
+var companyOriginalReferenceRE = regexp.MustCompile(companyOriginalReferencePattern)
+var companyOriginalMarkdownRE = regexp.MustCompile(`\[([^\]\r\n]{1,512})\]\(` + companyOriginalReferencePattern + `\)`)
+
 const originalRequestFileTarget = `文件|附件|原件|手册|文档|资料|压缩包|固件|代码|它(?:们)?|(?:这|那)(?:个|份|两份|几份|两个|几个|些)|(?:两|三|几|[0-9]+)份|\.[a-z][a-z0-9]{0,7}\b|\b(?:pdf|zip|rar|7z|sdk|files?|attachments?|originals?|manuals?|documents?|datasheets?|it|them)\b`
 const originalRequestPrefix = `(?:请(?:你)?|麻烦(?:你)?|帮我|再|直接|都|并且|并|只|仅|(?:你|您)?(?:可以|能不能|能否)|\s)*`
 
@@ -96,6 +102,28 @@ func companyDownloadBase(raw string) string {
 
 func rewriteCompanyOriginalLinks(ctx context.Context, content string) string {
 	base, _ := ctx.Value(companyDownloadBaseKey{}).(string)
+	if _, company := ctx.Value(companyIMContextKey{}).(companyIMSubject); company {
+		check, _ := ctx.Value(companyOriginalLinkCheckKey{}).(func(context.Context, string) bool)
+		allowed := func(link string) bool {
+			match := companyOriginalReferenceRE.FindStringSubmatch(link)
+			if len(match) != 3 || check == nil {
+				return false
+			}
+			return check(ctx, strings.ToLower(match[1]+match[2]))
+		}
+		content = companyOriginalMarkdownRE.ReplaceAllStringFunc(content, func(link string) string {
+			if allowed(link) {
+				return link
+			}
+			return link[1:strings.Index(link, "](")]
+		})
+		content = companyOriginalReferenceRE.ReplaceAllStringFunc(content, func(link string) string {
+			if allowed(link) {
+				return link
+			}
+			return "（整份文件未开放）"
+		})
+	}
 	if base == "" {
 		return content
 	}
@@ -103,6 +131,7 @@ func rewriteCompanyOriginalLinks(ctx context.Context, content string) string {
 }
 
 type companyDownloadBaseKey struct{}
+type companyOriginalLinkCheckKey struct{}
 
 // The model selects a knowledge entity, never a path or remote fetch URL. Each
 // original is reopened through the normal knowledge service after a live
@@ -113,7 +142,7 @@ func (s *Service) sendOriginalFiles(ctx context.Context, msg *IncomingMessage, a
 	}
 	identity, company := ctx.Value(companyIMContextKey{}).(companyIMSubject)
 	sender, supported := adapter.(FileSender)
-	if !company || identity.scopeKey != "" || !supported || s.employeeChecker == nil || !s.employeeChecker.OriginalDownloadsAllowed() || s.knowledgeService == nil {
+	if !company || !supported || s.employeeChecker == nil || !s.employeeChecker.OriginalDownloadsAllowed() || s.knowledgeService == nil {
 		return
 	}
 	ids := originalKnowledgeIDs(answer)
