@@ -15,10 +15,15 @@ import (
 var originalDownloadRE = regexp.MustCompile(`(?:https?://[^/\s)"']+)?/platform/source-download/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
 
 const companyOriginalIDPattern = `([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`
-const companyOriginalReferencePattern = `(?:https?://[^/\s)"']+)?/(?:platform/source-download/` + companyOriginalIDPattern + `|company/knowledge/` + companyOriginalIDPattern + `/download)(?:\?mode=(?:raw|download))?`
 
-var companyOriginalReferenceRE = regexp.MustCompile(companyOriginalReferencePattern)
-var companyOriginalMarkdownRE = regexp.MustCompile(`\[([^\]\r\n]{1,512})\]\(` + companyOriginalReferencePattern + `\)`)
+// Match whole destinations before parsing them, so an untrusted URL containing
+// a valid-looking document path in its query cannot be mistaken for that path.
+const companyOriginalReferencePattern = `(?:[a-z][a-z0-9+.-]*:|/)[^\s)"'<>，。；！？、]*`
+const companyOriginalSentenceSuffix = ".,;!`"
+
+var companyOriginalIDRE = regexp.MustCompile(`^` + companyOriginalIDPattern + `$`)
+var companyOriginalReferenceRE = regexp.MustCompile(`(?i)` + companyOriginalReferencePattern)
+var companyOriginalMarkdownRE = regexp.MustCompile(`(?i)\[([^\]\r\n]{1,512})\]\((` + companyOriginalReferencePattern + `)\)`)
 
 const originalRequestFileTarget = `文件|附件|原件|手册|文档|资料|压缩包|固件|代码|它(?:们)?|(?:这|那)(?:个|份|两份|几份|两个|几个|些)|(?:两|三|几|[0-9]+)份|\.[a-z][a-z0-9]{0,7}\b|\b(?:pdf|zip|rar|7z|sdk|files?|attachments?|originals?|manuals?|documents?|datasheets?|it|them)\b`
 const originalRequestPrefix = `(?:请(?:你)?|麻烦(?:你)?|帮我|再|直接|都|并且|并|只|仅|(?:你|您)?(?:可以|能不能|能否)|\s)*`
@@ -79,17 +84,71 @@ func requestsOriginalFiles(content string) bool {
 	return wantsFile
 }
 
-func originalKnowledgeIDs(answer string) []string {
+func originalKnowledgeIDs(ctx context.Context, answer string) []string {
 	var ids []string
 	seen := map[string]bool{}
-	for _, match := range originalDownloadRE.FindAllStringSubmatch(answer, -1) {
-		id := strings.ToLower(match[1])
-		if !seen[id] {
+	for _, link := range companyOriginalReferenceRE.FindAllString(answer, -1) {
+		id, _ := companyOriginalReferenceID(ctx, link)
+		if id != "" && !seen[id] {
 			seen[id] = true
 			ids = append(ids, id)
 		}
 	}
 	return ids
+}
+
+// modelcontext expands doc handles to weknora://doc/ID. IM clients can turn
+// these into http://weknora//doc/ID; neither is a public download URL. Only
+// exact document routes on the configured origin may select an original.
+func companyOriginalReferenceID(ctx context.Context, link string) (string, bool) {
+	link = strings.TrimRight(link, companyOriginalSentenceSuffix)
+	base, _ := ctx.Value(companyDownloadBaseKey{}).(string)
+	baseURL, _ := url.Parse(base)
+	lower := strings.ToLower(link)
+	reference := strings.HasPrefix(lower, "weknora:") || strings.Contains(lower, "/platform/source-download/") ||
+		strings.Contains(lower, "/company/knowledge/") || strings.Contains(lower, "//doc/")
+	if base != "" && strings.HasPrefix(link, base+"/") {
+		reference = true
+	}
+	u, err := url.Parse(link)
+	if err != nil {
+		return "", reference
+	}
+	internalHost := strings.EqualFold(u.Host, "weknora")
+	reference = reference || internalHost
+	if !reference {
+		return "", false
+	}
+	if u.User != nil || u.Opaque != "" || u.Fragment != "" || u.RawPath != "" || u.ForceQuery {
+		return "", true
+	}
+	var id string
+	switch {
+	case u.Scheme == "weknora" && strings.EqualFold(u.Host, "doc") && u.RawQuery == "":
+		id = strings.TrimPrefix(u.Path, "/")
+	case (u.Scheme == "http" || u.Scheme == "https") && internalHost && u.RawQuery == "":
+		id = strings.TrimPrefix(u.Path, "//doc/")
+	default:
+		if u.Scheme != "" && (baseURL == nil || u.Scheme != baseURL.Scheme || !strings.EqualFold(u.Host, baseURL.Host)) ||
+			u.Scheme == "" && u.Host != "" ||
+			u.RawQuery != "" && u.RawQuery != "mode=raw" && u.RawQuery != "mode=download" {
+			return "", true
+		}
+		canonicalPath := "/company/knowledge/"
+		if baseURL != nil && baseURL.Path != "" {
+			canonicalPath = strings.TrimRight(baseURL.Path, "/") + "/"
+		}
+		switch {
+		case strings.HasPrefix(u.Path, "/platform/source-download/"):
+			id = strings.TrimPrefix(u.Path, "/platform/source-download/")
+		case strings.HasPrefix(u.Path, canonicalPath) && strings.HasSuffix(u.Path, "/download"):
+			id = strings.TrimSuffix(strings.TrimPrefix(u.Path, canonicalPath), "/download")
+		}
+	}
+	if !companyOriginalIDRE.MatchString(id) {
+		return "", true
+	}
+	return strings.ToLower(id), true
 }
 
 func companyDownloadBase(raw string) string {
@@ -104,25 +163,40 @@ func rewriteCompanyOriginalLinks(ctx context.Context, content string) string {
 	base, _ := ctx.Value(companyDownloadBaseKey{}).(string)
 	if _, company := ctx.Value(companyIMContextKey{}).(companyIMSubject); company {
 		check, _ := ctx.Value(companyOriginalLinkCheckKey{}).(func(context.Context, string) bool)
-		allowed := func(link string) bool {
-			match := companyOriginalReferenceRE.FindStringSubmatch(link)
-			if len(match) != 3 || check == nil {
-				return false
+		rewrite := func(link string) (string, bool) {
+			id, reference := companyOriginalReferenceID(ctx, link)
+			if !reference {
+				return link, false
 			}
-			return check(ctx, strings.ToLower(match[1]+match[2]))
+			if id == "" || base == "" || check == nil || !check(ctx, id) {
+				return "", true
+			}
+			return base + "/" + id + "/download", true
 		}
 		content = companyOriginalMarkdownRE.ReplaceAllStringFunc(content, func(link string) string {
-			if allowed(link) {
+			match := companyOriginalMarkdownRE.FindStringSubmatch(link)
+			target, reference := rewrite(match[2])
+			if !reference {
 				return link
 			}
-			return link[1:strings.Index(link, "](")]
+			suffix := match[2][len(strings.TrimRight(match[2], companyOriginalSentenceSuffix)):]
+			if target == "" {
+				return match[1] + suffix
+			}
+			return "[" + match[1] + "](" + target + ")" + suffix
 		})
 		content = companyOriginalReferenceRE.ReplaceAllStringFunc(content, func(link string) string {
-			if allowed(link) {
+			target, reference := rewrite(link)
+			if !reference {
 				return link
 			}
-			return "（整份文件未开放）"
+			suffix := link[len(strings.TrimRight(link, companyOriginalSentenceSuffix)):]
+			if target != "" {
+				return target + suffix
+			}
+			return "（整份文件未开放）" + suffix
 		})
+		return content
 	}
 	if base == "" {
 		return content
@@ -145,7 +219,7 @@ func (s *Service) sendOriginalFiles(ctx context.Context, msg *IncomingMessage, a
 	if !company || !supported || s.employeeChecker == nil || !s.employeeChecker.OriginalDownloadsAllowed() || s.knowledgeService == nil {
 		return
 	}
-	ids := originalKnowledgeIDs(answer)
+	ids := originalKnowledgeIDs(ctx, answer)
 	if len(ids) == 0 {
 		return
 	}
@@ -157,7 +231,7 @@ func (s *Service) sendOriginalFiles(ctx context.Context, msg *IncomingMessage, a
 			return
 		}
 		knowledge, err := s.knowledgeService.GetKnowledgeByID(freshCtx, id)
-		if err != nil || knowledge == nil || knowledge.TenantID != identity.channel.TenantID ||
+		if err != nil || knowledge == nil || knowledge.ID != id || knowledge.TenantID != identity.channel.TenantID ||
 			!outboundKBInScope(agent, kbIDs, knowledge.KnowledgeBaseID) ||
 			s.employeeChecker.AuthorizeKnowledgeBases([]string{knowledge.KnowledgeBaseID}) != nil ||
 			types.AuthorizeTenantAPIKeyKnowledgeBases(freshCtx, knowledge.KnowledgeBaseID) != nil {

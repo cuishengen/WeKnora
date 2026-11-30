@@ -642,3 +642,124 @@ func TestCompanyStreamStartFallbackDoesNotTreatPartialErrorAsSuccessfulAnswer(t 
 	require.Zero(t, adapter.files)
 	require.Zero(t, svc.knowledgeService.(*originalTestService).opens)
 }
+
+type companyDocumentNoProgressAdapter struct{ *companyStreamAdapter }
+
+func (a *companyDocumentNoProgressAdapter) SupportsFullOutputProgress() bool { return false }
+
+func TestCompanyDocumentReferencesNormalizeAcrossStreamAndFullReplyPaths(t *testing.T) {
+	for _, link := range originalDocumentReferenceForms(originalTestID)[:4] {
+		for _, path := range []string{"stream quick", "stream agent", "stream start fallback", "stream final fallback", "full", "full start fallback", "full final fallback", "full no progress"} {
+			for _, scenario := range []string{"reference only", "explicit original", "negative wins", "warehouse"} {
+				t.Run(link+"/"+path+"/"+scenario, func(t *testing.T) {
+					answer := "相关部分 [datasheet](" + link + ")"
+					svc, adapter, _, ctx, msg := newCompanyStreamHarness(t, func(ctx context.Context, bus *event.EventBus) error {
+						emitCompanyAnswer(ctx, bus, answer, true)
+						return nil
+					})
+					files := &originalTestService{row: &types.Knowledge{ID: originalTestID, TenantID: 7, KnowledgeBaseID: "vendor", FileSize: 8}, data: []byte("%PDF-1.4")}
+					svc.knowledgeService = files
+					if scenario != "reference only" {
+						msg.Content = "请发我 datasheet 原件"
+					}
+					if scenario == "negative wins" {
+						msg.Content = "请发我 datasheet 原件，但是不要发附件"
+					}
+					if scenario == "warehouse" {
+						files.row.KnowledgeBaseID = "warehouse"
+					}
+					agent := &types.CustomAgent{Config: types.CustomAgentConfig{KBSelectionMode: "selected", KnowledgeBases: []string{"vendor", "warehouse"}}}
+					if path == "stream agent" {
+						agent.Config.AgentMode = types.AgentModeSmartReasoning
+					}
+					if strings.Contains(path, "start fallback") {
+						adapter.startErr = errors.New("stream unavailable")
+					}
+					if strings.Contains(path, "final fallback") {
+						adapter.finalizeErr = errors.New("final replace unavailable")
+					}
+					switch {
+					case path == "full no progress":
+						requestCtx, cancel := context.WithCancel(ctx)
+						svc.executeQARequest(&qaRequest{ctx: requestCtx, cancel: cancel, msg: msg,
+							session: &types.Session{ID: "session"}, agent: agent,
+							adapter: &companyDocumentNoProgressAdapter{adapter}, userKey: "member-key",
+							channel: &IMChannel{ID: "channel", TenantID: 7, Platform: "wecom", OutputMode: "full"}})
+					case strings.HasPrefix(path, "full"):
+						require.NoError(t, svc.handleMessageFullOutput(ctx, msg, &types.Session{ID: "session"}, agent, nil, nil, nil, adapter, adapter, "member-key", nil))
+					default:
+						require.NoError(t, runCompanyStream(svc, adapter, ctx, msg, agent))
+					}
+					want := "相关部分 [datasheet](https://identity.example/company/knowledge/" + originalTestID + "/download)"
+					if scenario == "warehouse" {
+						want = "相关部分 datasheet"
+					}
+					if strings.Contains(path, "fallback") || path == "full no progress" {
+						require.Equal(t, want, adapter.plainContent)
+					} else {
+						require.Equal(t, want, adapter.finalContent)
+					}
+					for _, frame := range adapter.frames {
+						require.NotContains(t, frame, "weknora://")
+						require.NotContains(t, frame, "://weknora")
+						if scenario == "warehouse" {
+							require.NotContains(t, frame, originalTestID)
+						}
+					}
+					if scenario == "explicit original" {
+						require.Equal(t, [][]byte{files.data}, adapter.fileBytes)
+					} else {
+						require.Zero(t, adapter.files)
+						require.Zero(t, files.opens)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCompanyStreamNormalizesSplitDocumentHandlesBeforeEveryFrame(t *testing.T) {
+	for _, link := range originalDocumentReferenceForms(originalTestID)[:4] {
+		for _, warehouse := range []bool{false, true} {
+			for _, markdown := range []bool{false, true} {
+				t.Run(link+"/"+map[bool]string{false: "vendor", true: "warehouse"}[warehouse]+"/"+map[bool]string{false: "raw", true: "markdown"}[markdown], func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						raw := link
+						if markdown {
+							raw = "[datasheet](" + link + ")"
+						}
+						cut := len(raw) - 18
+						svc, adapter, _, ctx, msg := newCompanyStreamHarness(t, func(ctx context.Context, bus *event.EventBus) error {
+							emitCompanyAnswer(ctx, bus, "相关部分 "+raw[:cut], false)
+							time.Sleep(2 * time.Second)
+							emitCompanyAnswer(ctx, bus, raw[cut:], false)
+							time.Sleep(2 * time.Second)
+							emitCompanyAnswer(ctx, bus, "", true)
+							return nil
+						})
+						kb := "vendor"
+						if warehouse {
+							kb = "warehouse"
+						}
+						svc.knowledgeService = &originalTestService{row: &types.Knowledge{ID: originalTestID, TenantID: 7, KnowledgeBaseID: kb}}
+						require.NoError(t, runCompanyStream(svc, adapter, ctx, msg, streamExitAgent()))
+						for _, frame := range adapter.frames {
+							require.NotContains(t, frame, "weknora://")
+							require.NotContains(t, frame, "://weknora")
+							if warehouse {
+								require.NotContains(t, frame, originalTestID)
+								require.NotContains(t, frame, "/company/knowledge/")
+							}
+						}
+						if !warehouse {
+							require.Contains(t, adapter.finalContent, "https://identity.example/company/knowledge/"+originalTestID+"/download")
+						} else if markdown {
+							require.Equal(t, "相关部分 datasheet", adapter.finalContent)
+						}
+						require.Zero(t, adapter.files)
+					})
+				})
+			}
+		}
+	}
+}

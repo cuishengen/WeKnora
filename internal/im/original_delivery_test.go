@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/companyidentity"
@@ -13,6 +14,18 @@ import (
 )
 
 const originalTestID = "12345678-1234-1234-1234-123456789abc"
+
+func originalDocumentReferenceForms(id string) []string {
+	return []string{
+		"weknora://doc/" + id,
+		"http://weknora//doc/" + id,
+		"https://weknora//doc/" + id,
+		"https://identity.example/company/knowledge/" + id + "/download",
+		"/company/knowledge/" + id + "/download?mode=download",
+		"/platform/source-download/" + id,
+		"https://identity.example/platform/source-download/" + id,
+	}
+}
 
 type originalTestService struct {
 	interfaces.KnowledgeService
@@ -190,9 +203,118 @@ func TestOriginalDeliveryDoesNotTurnReferenceLinksIntoAttachmentRequests(t *test
 
 func TestOriginalLinksDeduplicateEntitiesAndRejectArbitraryPaths(t *testing.T) {
 	answer := "/platform/source-download/" + originalTestID + " /platform/source-download/" + originalTestID + " /etc/password https://untrusted.example/file.zip"
-	require.Equal(t, []string{originalTestID}, originalKnowledgeIDs(answer))
+	ctx := context.WithValue(context.Background(), companyDownloadBaseKey{}, "https://identity.example/company/knowledge")
+	answer += " " + strings.Join(originalDocumentReferenceForms(originalTestID), " ")
+	require.Equal(t, []string{originalTestID}, originalKnowledgeIDs(ctx, answer))
 	require.Empty(t, companyDownloadBase("http://identity.example/company/knowledge"))
 	require.Empty(t, companyDownloadBase("https://user:secret@identity.example/company/knowledge"))
+}
+
+func TestOriginalDocumentReferencesRequireExactTrustedRoutesAndMetadata(t *testing.T) {
+	for _, link := range originalDocumentReferenceForms(strings.ToUpper(originalTestID)) {
+		t.Run(link, func(t *testing.T) {
+			for _, scenario := range []string{"vendor", "warehouse", "other-tenant", "wrong-entity", "downloads-disabled"} {
+				t.Run(scenario, func(t *testing.T) {
+					checker := employeeFixture()
+					files := &originalTestService{row: &types.Knowledge{ID: originalTestID, TenantID: 7, KnowledgeBaseID: "vendor"}, data: []byte("%PDF-1.4")}
+					switch scenario {
+					case "warehouse":
+						files.row.KnowledgeBaseID = "warehouse"
+					case "other-tenant":
+						files.row.TenantID = 99
+					case "wrong-entity":
+						files.row.ID = "98765432-4321-4321-4321-cba987654321"
+					case "downloads-disabled":
+						checker.downloads = false
+					}
+					svc := &Service{employeeChecker: checker, knowledgeService: files, companyDownloadBase: "https://identity.example/company/knowledge"}
+					msg := &IncomingMessage{Platform: PlatformWeCom, UserID: "member", Content: "请发我 datasheet 原件"}
+					ctx, err := svc.authorizeIMIdentity(context.Background(), &IMChannel{ID: "channel", TenantID: 7, Platform: "wecom"}, msg)
+					require.NoError(t, err)
+					answer := "[datasheet](" + link + ")"
+					adapter := &originalTestAdapter{limit: 20}
+					agent := &types.CustomAgent{Config: types.CustomAgentConfig{KBSelectionMode: "selected", KnowledgeBases: []string{"vendor", "warehouse"}}}
+					if scenario == "vendor" {
+						want := "https://identity.example/company/knowledge/" + originalTestID + "/download"
+						require.Equal(t, "[datasheet]("+want+")", cleanIMContent(ctx, answer, nil))
+						require.Equal(t, want, cleanIMContent(ctx, link, nil))
+						svc.sendOriginalFiles(ctx, msg, adapter, agent, nil, answer)
+						require.Equal(t, [][]byte{files.data}, adapter.files)
+					} else {
+						require.Equal(t, "datasheet", cleanIMContent(ctx, answer, nil))
+						require.Equal(t, "（整份文件未开放）", cleanIMContent(ctx, link, nil))
+						svc.sendOriginalFiles(ctx, msg, adapter, agent, nil, answer)
+						require.Empty(t, adapter.files)
+						require.Zero(t, files.opens)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestOriginalDocumentReferencesRejectExternalNestedAndMalformedURLs(t *testing.T) {
+	checker := employeeFixture()
+	files := &originalTestService{row: &types.Knowledge{ID: originalTestID, TenantID: 7, KnowledgeBaseID: "vendor"}, data: []byte("%PDF-1.4")}
+	svc := &Service{employeeChecker: checker, knowledgeService: files, companyDownloadBase: "https://identity.example/company/knowledge"}
+	msg := &IncomingMessage{Platform: PlatformWeCom, UserID: "member", Content: "请发我 datasheet 原件"}
+	ctx, err := svc.authorizeIMIdentity(context.Background(), &IMChannel{ID: "channel", TenantID: 7, Platform: "wecom"}, msg)
+	require.NoError(t, err)
+	for _, link := range []string{
+		"https://untrusted.example/platform/source-download/" + originalTestID,
+		"https://untrusted.example/company/knowledge/" + originalTestID + "/download",
+		"https://untrusted.example/?next=https://identity.example/company/knowledge/" + originalTestID + "/download",
+		"ftp://identity.example/platform/source-download/" + originalTestID,
+		"file:///platform/source-download/" + originalTestID,
+		"//identity.example/platform/source-download/" + originalTestID,
+		"/untrusted/platform/source-download/" + originalTestID,
+		"https://identity.example@untrusted.example/platform/source-download/" + originalTestID,
+		"https://identity.example:444/company/knowledge/" + originalTestID + "/download",
+		"http://identity.example/company/knowledge/" + originalTestID + "/download",
+		"weknora://doc/not-a-uuid", "weknora://chunk/" + originalTestID,
+		"weknora://doc/" + originalTestID + "/extra",
+		"http://weknora//doc/" + originalTestID + "suffix",
+		"http://weknora:80//doc/" + originalTestID,
+		"http://weknora//doc/" + originalTestID + "?next=outside",
+		"http://weknora//doc/" + originalTestID + "#outside",
+		"/platform/source-download/" + originalTestID + "/extra",
+		"/company/knowledge/" + originalTestID + "/download?mode=raw&next=outside",
+		"/company/knowledge/%31" + originalTestID[1:] + "/download",
+	} {
+		t.Run(link, func(t *testing.T) {
+			answer := "[datasheet](" + link + ")"
+			require.Empty(t, originalKnowledgeIDs(ctx, answer))
+			require.Equal(t, "datasheet", cleanIMContent(ctx, answer, nil))
+			adapter := &originalTestAdapter{limit: 20}
+			svc.sendOriginalFiles(ctx, msg, adapter, nil, nil, answer)
+			require.Empty(t, adapter.files)
+		})
+	}
+	require.Zero(t, files.lookups, "invalid routes must never select metadata or a file")
+	require.Zero(t, files.opens)
+	web := "[官网](https://reference.example/manual)"
+	require.Equal(t, web, cleanIMContent(ctx, web, nil), "ordinary web citations are preserved")
+	require.Empty(t, originalKnowledgeIDs(ctx, web))
+}
+
+func TestOriginalDocumentReferencesPreserveSentencePunctuation(t *testing.T) {
+	for _, link := range originalDocumentReferenceForms(originalTestID) {
+		for _, suffix := range []string{".", ",", ";", "!", "`", "。"} {
+			t.Run(link+"/"+suffix, func(t *testing.T) {
+				files := &originalTestService{row: &types.Knowledge{ID: originalTestID, TenantID: 7, KnowledgeBaseID: "vendor"}, data: []byte("%PDF-1.4")}
+				svc := &Service{employeeChecker: employeeFixture(), knowledgeService: files, companyDownloadBase: "https://identity.example/company/knowledge"}
+				msg := &IncomingMessage{Platform: PlatformWeCom, UserID: "member", Content: "请发我 datasheet 原件"}
+				ctx, err := svc.authorizeIMIdentity(context.Background(), &IMChannel{ID: "channel", TenantID: 7, Platform: "wecom"}, msg)
+				require.NoError(t, err)
+				answer := "参考 " + link + suffix
+				require.Equal(t, "参考 https://identity.example/company/knowledge/"+originalTestID+"/download"+suffix, cleanIMContent(ctx, answer, nil))
+				require.Equal(t, []string{originalTestID}, originalKnowledgeIDs(ctx, answer))
+				adapter := &originalTestAdapter{limit: 20}
+				svc.sendOriginalFiles(ctx, msg, adapter, nil, nil, answer)
+				require.Equal(t, [][]byte{files.data}, adapter.files)
+			})
+		}
+	}
 }
 
 type scopedOriginalChecker struct {
