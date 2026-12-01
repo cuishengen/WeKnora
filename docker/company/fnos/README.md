@@ -14,7 +14,7 @@ fnOS 的 Docker 启动前置会重新生成配置并开启 `live-restore`。本�
 
 脚本保留未知 JSON 字段，仅固定 `live-restore=false` 与 `shutdown-timeout=120`，使用原子替换并同步目录；配置符合要求时不写文件。异常或 symlink 会阻止启动，错误日志只含异常类型。
 
-15 分钟启动保护和 165 秒宿主停止窗口是本项目验证值。容器仍使用各自 `StopSignal`／`StopTimeout`；宿主停止窗口应覆盖 `max(120, 最大容器 StopTimeout + 5) + 30`。没有把每个容器的等待改为 120 秒。
+启动等待沿用同版本 Moby 官方 unit 的 `TimeoutStartSec=0`，等待引擎报告就绪，避免繁忙磁盘上正常初始化被固定时限终止。它不代表启动性能已改善。165 秒宿主停止窗口是本项目验证值；容器仍使用各自 `StopSignal`／`StopTimeout`，窗口应覆盖 `max(120, 最大容器 StopTimeout + 5) + 30`。没有把每个容器的等待改为 120 秒。
 
 部署前应保存原配置及 unit，检查有效的所有 `ExecStartPre`、停止等待与容器重启策略，并完成维护窗口内的实际重启验收。`systemctl show` 可能输出多行同名 `ExecStartPre`，也可能省略空 `ExecStop`；应保留完整前置列表，并通过 typed D-Bus 属性核对空停止命令。配置热加载不等于开机持久化验收。
 
