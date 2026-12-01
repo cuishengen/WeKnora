@@ -19,3 +19,7 @@ fnOS 的 Docker 启动前置会重新生成配置并开启 `live-restore`。本�
 部署前应保存原配置及 unit，检查有效的所有 `ExecStartPre`、停止等待与容器重启策略，并完成维护窗口内的实际重启验收。`systemctl show` 可能输出多行同名 `ExecStartPre`，也可能省略空 `ExecStop`；应保留完整前置列表，并通过 typed D-Bus 属性核对空停止命令。配置热加载不等于开机持久化验收。
 
 `company_docker_policy_test.py` 在隔离的临时 root Python 容器内验证未知字段与权限保持、无变化不写、错误配置及 symlink 拒绝。容器须使用 `network=none`，只挂载本目录到 `/input:ro` 与空测试输出到 `/output:rw`，不挂宿主 `/etc`、Docker socket 或业务资料；所需能力为 `CHOWN`、`DAC_OVERRIDE`。运行 `python3 -I -S -B /input/company_docker_policy_test.py`，退出码 0 且输出五项通过才算成功。
+
+IPv6 macvlan 入口若同时由 Docker 显式配置网关并接收 RA 默认路由，初始化可能出现 `failed to set IPv6 gateway: file exists`。`compose.edge-ipv6-override.example.yaml` 仅示范该入口的端点差异：禁止 RA 添加默认路由，保留前缀、自动地址及其它 RA 行为。使用前须确认显式网关可承担出口，并核对实际 service／network 名称；不能套用于依赖 RA 默认网关的其它容器。
+
+已有端点重复调用 connect 不会更新 DriverOpts。维护时应保留完整静态 IPAM、别名、优先级和其它端点配置，受控重建该端点，并核验源 compose、实际 sysctl、唯一默认路由和真实公网资料响应。额外通过启动脚本添加的公网地址会随端点重建丢失，须按原值恢复。容器正常重启验证不能代替下一次整机启动验收。
