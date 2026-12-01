@@ -65,7 +65,9 @@ main() {
     local dir
     for dir in "${MOUNT_DIRS[@]}"; do
         if [ -d "$dir" ]; then
-            chown -R appuser:appuser "$dir" 2>/dev/null || true
+            # Avoid rewriting ownership metadata for already-owned files on every start.
+            find "$dir" \( ! -user appuser -o ! -group appuser \) \
+                -exec chown -h appuser:appuser {} + 2>/dev/null || true
         fi
     done
 

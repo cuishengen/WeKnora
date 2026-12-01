@@ -7,4 +7,5 @@ LABEL org.opencontainers.image.source="https://github.com/cuishengen/WeKnora" \
       org.opencontainers.image.revision="${SOURCE_COMMIT}"
 COPY artifacts/WeKnora /app/WeKnora
 COPY migrations/ /app/migrations/
-RUN chmod +x /app/WeKnora
+COPY scripts/docker-entrypoint.sh /app/scripts/docker-entrypoint.sh
+RUN chmod +x /app/WeKnora /app/scripts/docker-entrypoint.sh
