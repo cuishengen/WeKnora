@@ -659,6 +659,13 @@ func (p *PluginSearch) searchWebIfEnabled(ctx context.Context, chatManage *types
 	if !chatManage.WebSearchEnabled || p.webSearchService == nil || p.tenantService == nil {
 		return nil
 	}
+	query, allowed := webSearchQuery(ctx, chatManage)
+	if !allowed {
+		pipelineInfo(ctx, "Search", "web_skipped", map[string]interface{}{
+			"reason": "company_im_query_scope",
+		})
+		return nil
+	}
 	tenant, _ := types.TenantInfoFromContext(ctx)
 	providerID := chatManage.WebSearchProviderID
 
@@ -687,11 +694,11 @@ func (p *PluginSearch) searchWebIfEnabled(ctx context.Context, chatManage *types
 		Name: "web_search",
 		Input: map[string]interface{}{
 			"provider_id": providerID,
-			"query":       chatManage.RewriteQuery,
+			"query":       query,
 			"max_results": webConfig.MaxResults,
 		},
 	})
-	webResults, err := p.webSearchService.Search(webCtx, providerID, webConfig, chatManage.RewriteQuery)
+	webResults, err := p.webSearchService.Search(webCtx, providerID, webConfig, query)
 	webSpan.Finish(map[string]interface{}{
 		"hit_count": len(webResults),
 	}, nil, err)
@@ -724,4 +731,37 @@ func (p *PluginSearch) searchWebIfEnabled(ctx context.Context, chatManage *types
 		"hit_count": len(res),
 	})
 	return res
+}
+
+// Company IM may search a standalone public question, never text generated
+// from its private history, retrieved documents, quoted messages or attachments.
+// Intent is a routing hint, not an authorization decision: explicit business
+// terms remain local even if query understanding labels them as web_search.
+func webSearchQuery(ctx context.Context, cm *types.ChatManage) (string, bool) {
+	principal, ok := types.PrincipalFromContext(ctx)
+	if types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || !ok || principal.Type != types.PrincipalIMUser {
+		return cm.RewriteQuery, true
+	}
+	if cm.Intent != types.IntentWebSearch || len(cm.Images) > 0 || len(cm.Attachments) > 0 ||
+		strings.TrimSpace(cm.QuotedContext) != "" || strings.TrimSpace(cm.ImageDescription) != "" {
+		return "", false
+	}
+	query := strings.TrimSpace(cm.Query)
+	if query == "" {
+		return "", false
+	}
+	// Normalize spacing/case for this bounded business-query safeguard. These
+	// terms describe internal records, not chip models or particular answers.
+	normalized := strings.ToLower(strings.Join(strings.Fields(query), ""))
+	for _, term := range []string{
+		"库存", "盘点", "仓管", "仓库", "账面", "实盘", "不良仓", "物料编码",
+		"进货", "采购", "单位成本", "成本价", "内部价格", "内部报价", "内部成本", "内部资料",
+		"我司", "本公司", "公司报价", "客户报价", "报价单", "价目表", "价格表", "空片价",
+		"inventory", "stockcount", "purchaseprice", "purchasecost", "unitcost", "internalprice", "internalquote",
+	} {
+		if strings.Contains(normalized, term) {
+			return "", false
+		}
+	}
+	return query, true
 }

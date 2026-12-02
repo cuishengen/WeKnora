@@ -205,11 +205,19 @@ func companyIMAgent(ctx context.Context, agent *types.CustomAgent) *types.Custom
 		}
 	}
 	if identity.scopeKey != "" {
-		copyAgent.Config.WebSearchEnabled = false
+		// Scoped IM search is opt-in and uses the guarded quick-answer path.
+		// A workspace default must not silently enable an external provider.
+		copyAgent.Config.WebSearchEnabled = agent.Config.AgentMode == types.AgentModeQuickAnswer &&
+			agent.Config.WebSearchEnabled && strings.TrimSpace(agent.Config.WebSearchProviderID) != ""
 		copyAgent.Config.WebFetchEnabled = false
 		copyAgent.Config.DataAnalysisEnabled = false
+		webSearchRule := ""
+		if copyAgent.Config.WebSearchEnabled {
+			webSearchRule = "公开的外部问题可使用本渠道已开启的联网搜索，并引用实际取得的网页来源；内部库存、报价、成本及附件内容只查获准知识库，不向公网搜索发送。"
+		}
 		copyAgent.Config.SystemPrompt = strings.TrimSpace(copyAgent.Config.SystemPrompt + "\n\n" +
-			"本渠道仅允许查询明确授权的知识库正文。库存回答须区分账面、实盘、不良和可用数量，说明盘点日期，不当作实时库存。" +
+			"本渠道的知识库访问仅限明确授权的知识库正文。" + webSearchRule +
+			"库存回答须区分账面、实盘、不良和可用数量，说明盘点日期，不当作实时库存。" +
 			"引用使用原表文件名、工作表名和物理行号；空白不等于零，不以相近型号代答。" +
 			"仓管、库存和报价资料仅回答问题涉及的行和数据，不提供整份文件的预览、下载地址或附件。" +
 			"原厂资料可提供检索确认的 original_download 完整参考链接；只有本轮用户明确索取原件附件时才按请求提供原件，只要链接或不要附件时只给链接。" +
