@@ -1,0 +1,14 @@
+{
+  "administrators": [
+    {
+      "issuer": "https://login.example.com",
+      "sub": "00000000-0000-4000-8000-000000000001",
+      "wecom_id": "employee-a"
+    },
+    {
+      "issuer": "https://login.example.com",
+      "sub": "00000000-0000-4000-8000-000000000002",
+      "wecom_id": "EmployeeB"
+    }
+  ]
+}

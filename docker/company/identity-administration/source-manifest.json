@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "scope": "explicit-identity-administration-overlay",
+  "private_baseline_required": true,
+  "patch": {
+    "path": "patches/identity-administration.patch.in",
+    "format": "unified-template",
+    "context_lines": 0,
+    "sha256": "58fb6a756b78c4e208d92c2cb47487037dd703f330e46adaa5385be0c7701d23",
+    "rendered_sha256": "f4a9bd92e8de06b42eb3b74ef3ba218bc0425fc98237a100c124e2d438d0dc26",
+    "renderer": "render_patch.py",
+    "placeholder": "__PRIVATE_LEGACY_OWNER_LITERAL__",
+    "placeholder_count": 4,
+    "apply_option": "--unidiff-zero",
+    "strip_components": 1
+  },
+  "patched_files": [
+    {
+      "path": "server.py",
+      "before_sha256": "9aca47dcb9e62d40c2763fccfe9ad04a63439fe16bde1d0250352c52ba74a11c",
+      "after_sha256": "6a446307d836d48d46e33cf3c41ffb8bcaf872b1e8abccde8abc14383bcc9847",
+      "encoding": "utf-8",
+      "line_endings": "LF",
+      "bom": false
+    },
+    {
+      "path": "status_service.py",
+      "before_sha256": "93edcfef68caa592237eeea06e6e07f973e1b77cee8decf4ebd3d89428a3cea0",
+      "after_sha256": "987ee86f8d0d9b532193e2da538d4350c299bf102dac12aaef4bf63945a1663d",
+      "encoding": "utf-8",
+      "line_endings": "LF",
+      "bom": false
+    },
+    {
+      "path": "anythingllm_client.py",
+      "before_sha256": "f54b8a951660df798b1110272a04fb42caa73b0866cf1550ab2f5cb5df94dc0f",
+      "after_sha256": "8abc6e23c4f9aecc2dc67ef6e08a1600247d3ed2b7db89b1158c9a2c180b4976",
+      "encoding": "utf-8",
+      "line_endings": "LF",
+      "bom": false
+    }
+  ],
+  "new_runtime_files": [
+    {
+      "path": "administrator_policy.py",
+      "sha256": "35244415b28759697f45797352f63600228d22147134bf8d92ded8c7118ad5f9"
+    }
+  ],
+  "configuration_examples_are_synthetic": true,
+  "files_sha256": {
+    "README.md": "f392d90819d397fe019b589e1acce43d76205f576011acd3f1b339327042c329",
+    "administrator_policy.py": "35244415b28759697f45797352f63600228d22147134bf8d92ded8c7118ad5f9",
+    "examples/bridge-administrators.fragment.json": "b4d546829c6bf94f1bc84fb19bd5d4055b1f75aa9f20c98e68f0eb3d28af6e63",
+    "examples/status-administrators.example.json": "2a2a19474feffef6255c931c93ccfab92add04f20f03d981b39f51b44cd3187c",
+    "patches/identity-administration.patch.in": "58fb6a756b78c4e208d92c2cb47487037dd703f330e46adaa5385be0c7701d23",
+    "render_patch.py": "eaf79e1410c5768d252c2a9b5263fea782850988e6938a166e2d4bc67d97ddfd",
+    "tests/test_administrator_policy.py": "0eb7e6b9a7464156256ffa4632acb01c3d6590e620a8304348b9eb907ae4c117",
+    "tests/test_render_patch.py": "3ebc39912f40670cc918194983be9b794a2124194770fb7a1544d1777670f808"
+  },
+  "publication_allowlist": [
+    "README.md",
+    "administrator_policy.py",
+    "examples/bridge-administrators.fragment.json",
+    "examples/status-administrators.example.json",
+    "patches/identity-administration.patch.in",
+    "render_patch.py",
+    "source-manifest.json",
+    "tests/test_administrator_policy.py",
+    "tests/test_render_patch.py"
+  ]
+}

@@ -1,0 +1,151 @@
+diff --git a/server.py b/server.py
+--- a/server.py
++++ b/server.py
+@@ -24,0 +25 @@
++from administrator_policy import AdministratorPolicy
+@@ -201,0 +203 @@
++        self.administrators = AdministratorPolicy(config.get("administrators", []), ORIGIN)
+@@ -264,0 +267,3 @@
++    def is_administrator(self, member):
++        return self.owner(member) or self.administrators.contains(member["issuer"], member["sub"], member["wecom_id"])
++
+@@ -294 +299,4 @@
+-                new_id = self.allm.create_employee(username)
++                if self.is_administrator(member):
++                    new_id = self.allm.create_employee(username, role="admin")
++                else:
++                    new_id = self.allm.create_employee(username)
+@@ -305 +313 @@
+-        groups = "company-staff,company-admin" if self.owner(member) else "company-staff"
++        groups = "company-staff,company-admin" if self.is_administrator(member) else "company-staff"
+@@ -759 +767 @@
+-        if self.app.owner(member):
++        if self.app.is_administrator(member):
+@@ -931 +939 @@
+-        if not self.app.owner(member):
++        if not self.app.is_administrator(member):
+diff --git a/status_service.py b/status_service.py
+--- a/status_service.py
++++ b/status_service.py
+@@ -16,0 +17 @@
++from administrator_policy import AdministratorPolicy
+@@ -126 +127 @@
+-    def __init__(self, path=DATABASE):
++    def __init__(self, path=DATABASE, *, administrators=None):
+@@ -127,0 +129 @@
++        self.administrators = AdministratorPolicy([] if administrators is None else administrators, ISSUER)
+@@ -187 +189 @@
+-    def wechat_members(self):
++    def wechat_members(self, actor_sub=OWNER_SUB):
+@@ -193 +195 @@
+-            owners = connection.execute(SELECT_MEMBER, ("company", OWNER_SUB)).fetchmany(2)
++            owners = connection.execute(SELECT_MEMBER, ("company", actor_sub)).fetchmany(2)
+@@ -197,5 +199,11 @@
+-            if owner["name"] != __PRIVATE_LEGACY_OWNER_LITERAL__ or owner["wecom"] != __PRIVATE_LEGACY_OWNER_LITERAL__ or owner["type"] != "normal-user" or \
+-                    not all(type(owner[name]) is int and owner[name] == 0 for name in
+-                            ("is_admin", "is_forbidden", "is_deleted", "pending_approval")) or \
+-                    not public_text(owner["created_time"], 128, spaces=True):
+-                raise PermissionError("status-owner-rejected")
++            if actor_sub == OWNER_SUB:
++                if owner["name"] != __PRIVATE_LEGACY_OWNER_LITERAL__ or owner["wecom"] != __PRIVATE_LEGACY_OWNER_LITERAL__ or owner["type"] != "normal-user" or \
++                        not all(type(owner[name]) is int and owner[name] == 0 for name in
++                                ("is_admin", "is_forbidden", "is_deleted", "pending_approval")) or \
++                        not public_text(owner["created_time"], 128, spaces=True):
++                    raise PermissionError("status-owner-rejected")
++            else:
++                actor = self.project_member_rows(owners, sub=actor_sub)
++                if actor.get("active") is not True or not self.administrators.contains(
++                        actor.get("issuer"), actor.get("sub"), actor.get("wecomID")):
++                    raise PermissionError("status-administrator-rejected")
+@@ -237,0 +246,13 @@
++def load_administrators(path=Path("/config/administrators.json")):
++    try:
++        with Path(path).open("rb") as source:
++            raw = source.read(16385)
++    except FileNotFoundError:
++        return []
++    if len(raw) > 16384:
++        raise ValueError("administrator-policy-rejected")
++    entries = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
++    AdministratorPolicy(entries, ISSUER)
++    return entries
++
++
+@@ -279 +300 @@
+-            if body["sub"] != OWNER_SUB:
++            if body["sub"] != OWNER_SUB and body["sub"] not in self._projection.administrators.subjects:
+@@ -285 +306 @@
+-                return 200, self._projection.wechat_members()
++                return 200, self._projection.wechat_members(body["sub"])
+@@ -426 +447 @@
+-        application = StatusApplication(RequestAuthenticator(key), MemberProjection(),
++        application = StatusApplication(RequestAuthenticator(key), MemberProjection(administrators=load_administrators()),
+diff --git a/anythingllm_client.py b/anythingllm_client.py
+--- a/anythingllm_client.py
++++ b/anythingllm_client.py
+@@ -5 +5,2 @@
+-must preserve manually edited memberships. No role/password update API is used.
++must preserve manually edited memberships and roles. Explicit reviewed role-only
++changes use the native admin API; passwords are never updated.
+@@ -29 +30,2 @@
+-             "login-ticket-outcome-unknown"}
++             "login-ticket-outcome-unknown", "employee-identity-rejected",
++             "employee-role-rejected", "role-update-outcome-unknown"}
+@@ -112,0 +115 @@
++                r"/api/v1/admin/users/[1-9][0-9]{0,15}", path) is not None or re.fullmatch(
+@@ -159 +162,48 @@
+-    def create_employee(self, username):
++    def verify_employee(self, id, username):
++        require(positive_id(id) and id != OWNER_ID and isinstance(username, str)
++                and re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,47}", username) is not None
++                and username != OWNER_USERNAME, "employee-identity-rejected")
++        users = self._json("/api/v1/users").get("users")
++        require(isinstance(users, list) and len(users) <= 4096, "employee-identity-rejected")
++        identifiers, names, matches = set(), set(), []
++        for user in users:
++            require(isinstance(user, dict) and positive_id(user.get("id"))
++                    and isinstance(user.get("username"), str)
++                    and user.get("role") in ("admin", "manager", "default")
++                    and user["id"] not in identifiers and user["username"] not in names,
++                    "employee-identity-rejected")
++            identifiers.add(user["id"])
++            names.add(user["username"])
++            if user["id"] == id or user["username"] == username:
++                matches.append(user)
++        require(len(matches) == 1 and matches[0]["id"] == id
++                and matches[0]["username"] == username, "employee-identity-rejected")
++        return {key: matches[0][key] for key in ("id", "username", "role")}
++
++    def set_employee_role(self, id, username, role, *, expected_role):
++        # The caller must prove the stable member binding and explicit grant.
++        # This operation is for a reviewed one-off change, never every login.
++        require(role in ("admin", "manager", "default")
++                and expected_role in ("admin", "manager", "default"), "employee-role-rejected")
++        self.verify_owner()
++        current = self.verify_employee(id, username)
++        require(current["role"] == expected_role, "employee-role-rejected")
++        result = {"id": id, "before_role": current["role"], "after_role": role,
++                  "changed": current["role"] != role}
++        if not result["changed"]:
++            return result
++        confirmed = False
++        try:
++            value = self._json("/api/v1/admin/users/" + str(id), {"role": role})
++            if value.get("success") is True and "error" in value and value["error"] is None:
++                observed = self.verify_employee(id, username)["role"]
++                self.verify_owner()
++                confirmed = observed == role
++        except Exception:
++            pass
++        # A failed/uncertain POST is never repeated or compensated automatically.
++        require(confirmed, "role-update-outcome-unknown")
++        return result
++
++    def create_employee(self, username, *, role="default"):
++        require(role in ("default", "admin"), "employee-role-rejected")
+@@ -165 +215 @@
+-                "username": username, "password": secrets.token_urlsafe(48), "role": "default"})
++                "username": username, "password": secrets.token_urlsafe(48), "role": role})
+@@ -168 +218 @@
+-                    and user["id"] != OWNER_ID and user.get("username") == username and user.get("role") == "default":
++                    and user["id"] != OWNER_ID and user.get("username") == username and user.get("role") == role:
