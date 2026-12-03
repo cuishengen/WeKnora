@@ -1,0 +1,66 @@
+diff --git a/pdf_preview.py b/pdf_preview.py
+--- a/pdf_preview.py
++++ b/pdf_preview.py
+@@ -112 +112 @@
+- var status=document.getElementById('status'),retry=document.getElementById('retry'),timer;
++ var status=document.getElementById('status'),retry=document.getElementById('retry'),timer=null;
+@@ -114 +114 @@
+-  clearTimeout(timer);status.textContent=text;retry.hidden=true;
++  clearTimeout(timer);timer=null;status.textContent=text;retry.hidden=true;
+@@ -116 +116 @@
+-   status.textContent='加载超时，请重试，或点击“下载原件”后阅读。';retry.hidden=false;
++   timer=null;status.textContent='加载超时，请重试，或点击“下载原件”后阅读。';retry.hidden=false;
+@@ -118,0 +119,2 @@
++ // Progress cannot extend the stage deadline or hide an existing timeout.
++ window.pdfReaderProgress=function(text){if(timer!==null)status.textContent=text};
+@@ -157 +159 @@
+- task.onProgress=event=>{if(!pdf)window.pdfReaderState('正在读取资料… '+Math.ceil(event.loaded/1024)+' KB',true)};
++ task.onProgress=event=>{if(!pdf)window.pdfReaderProgress('正在读取资料… '+Math.ceil(event.loaded/1024)+' KB')};
+diff --git a/test_pdf_preview.py b/test_pdf_preview.py
+--- a/test_pdf_preview.py
++++ b/test_pdf_preview.py
+@@ -93 +93 @@
+- let reloads=0,nextTimer=0,task;
++ let reloads=0,nextTimer=0,now=0,task;
+@@ -98 +98 @@
+-  options.push(opts);task={promise:scenario==='document-stall'?never():
++  options.push(opts);task={promise:['document-stall','progress-stall','late-progress'].includes(scenario)?never():
+@@ -106 +106 @@
+- const setTimeout=(fn,ms)=>{assert.equal(ms,15000);const id=++nextTimer;timers.set(id,fn);return id};
++ const setTimeout=(fn,ms)=>{assert.equal(ms,15000);const id=++nextTimer;timers.set(id,{fn,at:now+ms});return id};
+@@ -107,0 +108,4 @@
++ function advance(ms){
++  now+=ms;
++  for(const [id,timer] of [...timers])if(timer.at<=now){timers.delete(id);timer.fn()}
++ }
+@@ -122 +126 @@
+- if(['no-module','import-stall','document-stall','render-stall'].includes(scenario)){
++ if(['no-module','import-stall','document-stall','render-stall','progress-stall','late-progress'].includes(scenario)){
+@@ -129,0 +134,5 @@
++  if(scenario==='progress-stall'){
++   // Repeated and regressing network counters must not buy more time.
++   for(const loaded of [2048,2048,1024]){advance(4000);task.onProgress({loaded})}
++   assert.equal(node('status').textContent,'正在读取资料… 1 KB');assert.equal(timers.size,1);
++  }
+@@ -131 +140,3 @@
+-  const callbacks=[...timers.values()];timers.clear();callbacks.forEach(fn=>fn());
++  advance(14999-now);
++  assert.doesNotMatch(node('status').textContent,/加载超时/);assert.equal(node('retry').hidden,true);
++  advance(1);
+@@ -132,0 +144,7 @@
++  if(scenario==='late-progress'){
++   const timeout=node('status').textContent;
++   for(const loaded of [2048,2048,1024]){
++    task.onProgress({loaded});advance(1000);
++    assert.equal(node('status').textContent,timeout);assert.equal(node('retry').hidden,false);assert.equal(timers.size,0);
++   }
++  }
+@@ -172,0 +191,8 @@
++    @unittest.skipUnless(shutil.which('node'), 'Node is unavailable')
++    def test_duplicate_and_regressing_progress_do_not_extend_document_deadline(self):
++        self.run_client(['progress-stall'])
++
++    @unittest.skipUnless(shutil.which('node'), 'Node is unavailable')
++    def test_late_progress_preserves_timeout_and_retry(self):
++        self.run_client(['late-progress'])
++

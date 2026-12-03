@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "scope": "pdf-reader-progress-deadline",
+  "private_baseline_required": true,
+  "patch": {
+    "path": "patches/pdf-reader-progress.patch",
+    "format": "unified",
+    "context_lines": 0,
+    "sha256": "05eb4215c3ee34e096bbacafa63521c4c05de622e7ed766ce322ff6c36d09635",
+    "apply_option": "--unidiff-zero",
+    "strip_components": 1
+  },
+  "patched_files": [
+    {
+      "path": "pdf_preview.py",
+      "before_sha256": "0f61ef20df4dd0d014b083cc21b1d7ab02e9aee54d9b7f2993a61e4f5f98a22e",
+      "after_sha256": "c80b53355856d984b09f8d27cd5c4c3e9b5765d1684d09a939aec42c3973227c",
+      "encoding": "utf-8",
+      "line_endings": "LF",
+      "bom": false
+    },
+    {
+      "path": "test_pdf_preview.py",
+      "before_sha256": "217ac70fb6ac9176cab515a71e66c69b5c20a4952bd1bb78524e6ddaf08b7380",
+      "after_sha256": "c7c4a982771151dfc16d1f0a4e29b310b1c6d98aaab7b45f6eb55e5e291aad4a",
+      "encoding": "utf-8",
+      "line_endings": "LF",
+      "bom": false
+    }
+  ],
+  "runtime_modules_changed": [
+    "pdf_preview.py"
+  ],
+  "configuration_permissions_or_assets_changed": false,
+  "publication_allowlist": [
+    "README.md",
+    "patches/pdf-reader-progress.patch",
+    "source-manifest.json"
+  ]
+}
